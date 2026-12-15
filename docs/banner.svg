@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" width="1200" height="330" role="img" aria-labelledby="title">
+<title id="title">yuris-nx · Visual novel runtime for Nintendo Switch</title>
+<defs>
+  <linearGradient id="sky" x2="0" y2="1">
+    <stop stop-color="#302963"/><stop offset=".42" stop-color="#986aba"/><stop offset=".72" stop-color="#ff9989"/><stop offset=".88" stop-color="#ffda99"/>
+  </linearGradient>
+  <linearGradient id="night"><stop stop-color="#121431"/><stop offset=".4" stop-color="#211e4c" stop-opacity=".95"/><stop offset=".76" stop-color="#442556" stop-opacity="0"/></linearGradient>
+  <linearGradient id="sea" x2="0" y2="1"><stop stop-color="#ed9b9c"/><stop offset="1" stop-color="#59509a"/></linearGradient>
+  <path id="star" d="M0-8Q0 0 7 0Q0 0 0 8Q0 0-7 0Q0 0 0-8" fill="#fff1c8"/>
+</defs>
+<path fill="url(#sky)" d="M0 0H1200V330H0Z"/>
+<circle cx="894" cy="219" r="127" fill="#ffbd9a" opacity=".13"/>
+<circle cx="894" cy="219" r="96" fill="#ffe79f" opacity=".19"/>
+<circle cx="894" cy="219" r="69" fill="#fff1bd"/>
+<path fill="#ffdeb4" opacity=".63" d="M676 174l97-8 23 3 61-2-70 6zm250 20 69-8 54 3 62-3-76 7zm-91 21 92-5 32 4z"/>
+<path fill="#a56592" d="M0 250L635 154l58 42 26-6 57 23 31-2 53 28 47 6 75-32 27 1 43-23 44 5 104-53v140H0Z"/>
+<path fill="url(#sea)" d="M0 245H1200V330H0Z"/>
+<path d="M825 248h130m-107 5h82m-103 5h74m-28 0h65m-80 6h59m-79 6h62m18 0h20m-75 8h53m-42 7h26m-52 7h58m-32 10h40" stroke="#ffdab3" stroke-width="3"/>
+<path fill="#59477f" d="M0 238L589 124l82 52 65 18 33 34 43 9 20 14H0zm963 17 27-19 46-6 48-38 31 7 85-42v98Z"/>
+<path fill="#292552" d="M0 205l524-64 125 65 55 14 46 28 59 19 24 16 48 8 85 39H0zm935 74 56-23 65-9 36-32 108-20v135H984l-55-13 91-23Z"/>
+<path fill="url(#night)" d="M0 0H1200V330H0Z"/>
+<g fill="#171936" stroke="#171936">
+  <path d="M1051 330V139h5v191m82 0V66h8v264M1028 159h51v3h-51zm75-65h78v5h-78z"/>
+  <path d="M110 0Q705 287 1054 159Q1105 139 1142 94L1200 43M573 -5Q923 176 1142 94L1200 70M1054 162Q968 233 862 262" stroke-width="1.8" opacity=".72" fill="none"/>
+  <path d="M950 330l250-97v9l-231 88zm80 0v-40h5v40zm66 0v-65h6v65zm72 0v-99h6v99z"/>
+</g>
+<path d="M0 0H650V200H0Z" fill="url(#night)"/>
+<g fill="#fff7e0">
+  <circle cx="480" cy="10" r="1.5"/>
+  <circle cx="619" cy="41" r="0.85"/>
+  <circle cx="758" cy="134" r="0.85"/>
+  <circle cx="897" cy="39" r="1.5"/>
+  <circle cx="1036" cy="131" r="0.85"/>
+  <circle cx="1175" cy="35" r="0.85"/>
+  <circle cx="604" cy="126" r="1.5"/>
+  <circle cx="743" cy="29" r="0.85"/>
+  <circle cx="882" cy="119" r="0.85"/>
+  <circle cx="1021" cy="21" r="1.5"/>
+  <circle cx="1160" cy="110" r="0.85"/>
+  <circle cx="589" cy="11" r="0.85"/>
+  <circle cx="728" cy="99" r="1.5"/>
+  <circle cx="867" cy="124" r="0.85"/>
+  <circle cx="1006" cy="86" r="0.85"/>
+  <circle cx="1145" cy="110" r="1.5"/>
+  <circle cx="574" cy="71" r="0.85"/>
+  <circle cx="713" cy="94" r="0.85"/>
+  <circle cx="852" cy="54" r="1.5"/>
+  <circle cx="991" cy="76" r="0.85"/>
+  <circle cx="1130" cy="35" r="0.85"/>
+  <circle cx="559" cy="56" r="1.5"/>
+  <circle cx="698" cy="14" r="0.85"/>
+  <circle cx="837" cy="34" r="0.85"/>
+  <circle cx="976" cy="116" r="1.5"/>
+  <circle cx="1115" cy="10" r="0.85"/>
+  <circle cx="544" cy="91" r="0.85"/>
+  <circle cx="683" cy="109" r="1.5"/>
+  <circle cx="822" cy="64" r="0.85"/>
+  <circle cx="961" cy="81" r="0.85"/>
+  <circle cx="1100" cy="35" r="1.5"/>
+  <circle cx="529" cy="51" r="0.85"/>
+  <circle cx="668" cy="129" r="0.85"/>
+  <circle cx="807" cy="19" r="1.5"/>
+  <circle cx="946" cy="96" r="0.85"/>
+  <circle cx="1085" cy="110" r="0.85"/>
+  <circle cx="514" cy="61" r="1.5"/>
+  <circle cx="653" cy="74" r="0.85"/>
+  <circle cx="792" cy="24" r="0.85"/>
+  <circle cx="931" cy="36" r="1.5"/>
+  <circle cx="1070" cy="110" r="0.85"/>
+  <circle cx="499" cy="121" r="0.85"/>
+  <circle cx="638" cy="69" r="1.5"/>
+  <circle cx="777" cy="79" r="0.85"/>
+  <circle cx="916" cy="26" r="0.85"/>
+  <circle cx="1055" cy="35" r="1.5"/>
+  <circle cx="484" cy="106" r="0.85"/>
+  <circle cx="623" cy="114" r="0.85"/>
+  <circle cx="762" cy="59" r="1.5"/>
+  <circle cx="901" cy="66" r="0.85"/>
+  <circle cx="1040" cy="10" r="0.85"/>
+  <circle cx="1179" cy="16" r="1.5"/>
+  <circle cx="608" cy="84" r="0.85"/>
+</g>
+<use href="#star" x="736" y="60"/><use href="#star" x="1011" y="104"/><use href="#star" x="560" y="98"/>
+<g transform="translate(76 68)" fill="none" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+  <path stroke="#ffb499" d="M0 0l21 8v25L0 25zM21 8L42 0v25l-21 8"/>
+  <path stroke="#fff" d="M9-7l12 5 12-5"/>
+</g>
+<g font-family="Arial, Helvetica, sans-serif">
+  <text x="141" y="94" fill="#efdefe" font-size="19" font-weight="bold" letter-spacing="4">VISUAL NOVEL RUNTIME</text>
+  <text x="68" y="206" fill="#fff" font-size="116" font-weight="bold" letter-spacing="-5">yuris<tspan fill="#ffb499">-nx</tspan></text>
+  <text x="76" y="268" fill="#e4ddff" font-size="27">Yu-Ris for Nintendo Switch</text>
+</g>
+</svg>
