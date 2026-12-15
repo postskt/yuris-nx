@@ -1,0 +1,14 @@
+build*/
+*.nro
+*.nsp
+*.nca
+*.nacp
+*.elf
+*.keys
+*.ypf
+*.ybn
+*.log
+config.json
+saves/
+__pycache__/
+pack_tmp/

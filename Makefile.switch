@@ -1,0 +1,108 @@
+# Makefile.switch — Nintendo Switch (devkitA64 + libnx + switch SDL2) 构建
+# 用法（MSYS2，PATH 含 devkitpro）：
+#   make -f Makefile.switch            → yuris-nx.nro
+#   make -f Makefile.switch clean
+# PC 构建仍用 Makefile（互不干扰：BUILD=build-nx）。
+#---------------------------------------------------------------------------------
+.SUFFIXES:
+ifeq ($(strip $(DEVKITPRO)),)
+$(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
+endif
+
+TOPDIR ?= $(CURDIR)
+include $(DEVKITPRO)/libnx/switch_rules
+
+TARGET      := yuris-nx
+BUILD       := build-nx
+SOURCES     := src/shell src/core/ypf src/core/ystb src/core/vm src/core/gfx \
+               src/core/audio src/third/miniz src/platform/switch
+INCLUDES    := src
+APP_TITLE   := yuris-nx
+APP_AUTHOR  := yuris-nx cleanroom
+APP_VERSION := 0.1
+
+PKGCONF ?= $(DEVKITPRO)/portlibs/switch/bin/aarch64-none-elf-pkg-config
+SDL_PKGS := sdl2 SDL2_image SDL2_mixer SDL2_ttf
+
+#---------------------------------------------------------------------------------
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+
+CFLAGS := -g -O3 -ffunction-sections -fdata-sections $(ARCH) $(DEFINES)
+CFLAGS += -D__SWITCH__ -DYNX_PLATFORM_MAIN -DYNX_PLATFORM_NX $(INCLUDE)
+CFLAGS += $(shell $(PKGCONF) --cflags $(SDL_PKGS))
+# 本工程重度使用异常（ystb/yssd 解析失败路径）→ 打开 exceptions（示例默认关闭）
+CXXFLAGS := $(CFLAGS) -std=c++17 -fexceptions -frtti -Wno-unused-parameter
+ASFLAGS  := -g $(ARCH)
+LDFLAGS  := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+
+LIBS := $(shell $(PKGCONF) --libs --static $(SDL_PKGS)) -lGLESv2 -lglapi -lEGL -lnx
+
+LIBDIRS := $(PORTLIBS) $(LIBNX)
+
+#---------------------------------------------------------------------------------
+ifneq ($(BUILD),$(notdir $(CURDIR)))
+#---------------------------------------------------------------------------------
+
+export OUTPUT := $(CURDIR)/$(TARGET)
+export TOPDIR
+export VPATH := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+export DEPSDIR := $(CURDIR)/$(BUILD)
+
+CFILES   := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
+CPPFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
+SFILES   := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
+
+# 链接器必须用 aarch64 g++（switch_rules 的 %.elf 规则用 $(LD)）
+ifeq ($(strip $(CPPFILES)),)
+	export LD := $(CC)
+else
+	export LD := $(CXX)
+endif
+
+export OFILES_BIN := $(addsuffix .o,$(BINFILES))
+export OFILES_SRC := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
+export OFILES     := $(OFILES_BIN) $(OFILES_SRC)
+export HFILES_BIN := $(addsuffix .h,$(subst .,_,$(BINFILES)))
+
+export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
+                  $(foreach dir,$(LIBDIRS),-I$(dir)/include) \
+                  -I$(CURDIR)/$(BUILD)
+export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
+
+# NRO 资产段（Ryujinx 需要 NACP/icon 段；缺失会导致 Nro.OpenNroAssetSection 异常）
+ifeq ($(strip $(NO_ICON)),)
+	export NROFLAGS += --icon=$(APP_ICON)
+endif
+ifeq ($(strip $(NO_NACP)),)
+	export NROFLAGS += --nacp=$(CURDIR)/$(TARGET).nacp
+endif
+
+.PHONY: all clean $(BUILD)
+
+all: $(BUILD)
+
+$(BUILD):
+	@[ -d $@ ] || mkdir -p $@
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile.switch
+
+clean:
+	@echo clean ...
+	@rm -fr $(BUILD) $(TARGET).elf $(TARGET).nro $(TARGET).nacp $(TARGET).map
+
+else
+#---------------------------------------------------------------------------------
+DEPENDS := $(OFILES:.o=.d)
+
+$(OUTPUT).nro : $(OUTPUT).elf $(OUTPUT).nacp
+$(OUTPUT).elf : $(OFILES)
+
+$(OFILES_SRC) : $(HFILES_BIN)
+
+# 生成 .nacp（hbmenu 显示用）
+$(OUTPUT).nacp:
+	@echo "NACP $(notdir $@)"
+	@$(DEVKITPRO)/tools/bin/nacptool --create "$(APP_TITLE)" "$(APP_AUTHOR)" "$(APP_VERSION)" $@
+
+-include $(DEPENDS)
+
+endif
