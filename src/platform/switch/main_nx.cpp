@@ -670,8 +670,9 @@ int main(int, char**) {
         "--font", g_font_path.c_str(),
         "--run", "--video",
         "--trace", "NUL",              // fill21: 不构造逐步轨迹（Switch 上曾是每步 2µs）
-        "--max-frames", "20000",       // ~5.5min @60fps；3 分钟连续运行验收
-        "--max-steps", "2000000000",   // PC 默认 50M 只够 boot；3 分钟跑需 10^8~10^9 步
+        // Interactive sessions have no test timeout. Reserve one for VM budget + 1.
+        "--max-frames", "18446744073709551615",
+        "--max-steps", "18446744073709551614",
         "--save-dir", YNX_SD_ROOT "/saves",
     };
     int argc = int(sizeof argv / sizeof argv[0]);

@@ -2200,6 +2200,27 @@ void Vm::h_gosub(Task& t, const ystb::Cmd& c, size_t pc) {
         t.pc = pc + 1;
         return;
     }
+#ifdef YNX_MAID_READABLE
+    // The save-check variant of the SDK formatter can drop leading digits.
+    // Preserve the complete slot number and the same minimum width as es.Save.
+    if (target->name == "es._inttostr" && c.args.size() == 4 &&
+        c.args[2].expr.size() == 1 && c.args[2].expr.front().op == ystb::Op::VAR &&
+        c.args[2].expr.front().idx == 1144 && vars_.get(slots_.pint,3).as_int()==1) {
+        const auto slot = vars_.get(slots_.pint,1).as_int();
+        if (slot >= 0) {
+            std::string digits = std::to_string(slot);
+            if (digits.size()<5) digits.insert(0,5-digits.size(),'0');
+            restore_parrays(f);
+            vars_.set_elem(slots_.rstr,1,Value::Str(digits));
+            t.pc = pc + 1;
+            return;
+        }
+    }
+    if (std::getenv("YURIS_CLICK_LOG") && (target->name=="es.SaveDataCheck" || target->name=="es.Save" ||
+        target->name=="ES.AUTO.LOOP" || target->name=="es.Load" || target->name=="es._file.info.exist"))
+        std::cerr << "[pad-test] " << target->name << " f=" << frames_ << " str=" << vars_.get(slots_.pstr,1).as_str()
+                  << " n=" << vars_.get(slots_.pint,1).as_int() << " quick=" << vars_.get_scalar(1148).as_int() << "\n";
+#endif
     constexpr uint32_t stand_exit_args = (1u << 1) | (1u << 2) | (1u << 3);
     if (display_->on_stand_exit && target->name == "es.STEXEC" &&
         (supplied & stand_exit_args) == stand_exit_args)
@@ -2544,6 +2565,36 @@ void Vm::prepare_dialogue_assets(uint32_t script, size_t first, bool effects_onl
     bool need_wipe = prepare_images;
     if ((!need_effect && !prepare_images) || script >= script_cache_.size() || !script_cache_[script]) return;
     const auto& cmds = script_cache_[script]->cmds;
+#ifdef YNX_MAID_READABLE
+    // Warm at most one new background per dialogue. A dynamic chapter
+    // dispatch often goes to the next volume script. Speculate on its images
+    // only, without evaluating jumps or advancing the VM.
+    if (prepare_images) {
+        auto warm = [&](const auto& list, size_t begin, size_t span) {
+            const auto stop = std::min(list.size(), begin + span);
+            for (size_t pc = begin; pc < stop; ++pc) {
+                const auto& cmd = list[pc];
+                auto h = handler_for(cmd);
+                if (h == &Vm::h_return || h == &Vm::h_end) break;
+                if (h == &Vm::h_go) return !cmd.args.empty() && cmd.args.front().expr.size()>1;
+                if (h != &Vm::h_gosub || cmd.args.empty()) continue;
+                const auto& label = cmd.args.front().expr;
+                if (label.size()!=1 || label.front().op!=ystb::Op::STR ||
+                    ystb::str_token_value(label.front().raw)!="MAC.BG") continue;
+                const auto& params = param_args_[cmd.code];
+                for (const auto& a : cmd.args) {
+                    if (a.id >= params.size() || params[a.id].kind!=3 || params[a.id].slot!=1 ||
+                        a.expr.size()!=1 || a.expr.front().op!=ystb::Op::STR) continue;
+                    auto file = ystb::str_token_value(a.expr.front().raw);
+                    if (!file.empty() && display_->prepare_scene_image(file, SceneImage::Background)) return false;
+                }
+            }
+            return false;
+        };
+        if (warm(cmds, first, 240) && script+1 < script_cache_.size() && script_cache_[script+1])
+            warm(script_cache_[script+1]->cmds, 0, 32);
+    }
+#endif
     // A short linear look ahead during the current page's input wait. Read
     // literal arguments only: no script calls, variable evaluation, or playback.
     const auto limit = std::min(cmds.size(), first + 40);
@@ -2634,6 +2685,15 @@ bool Vm::eris_dialogue(const Task& task) const {
 
 bool Vm::advance_dialogue(Task& task, uint32_t elapsed_ms) {
     if (input_state_.dialogue_paused) return false;
+#ifdef YNX_MAID_READABLE
+    // MAIDMATE's ERIS layout uses a different script table and control flags.
+    const auto* mode = vars_.get_str_ref(1037, -1);
+    if (!mode || *mode!="ES.GAMEMAIN" || !vars_.get_scalar(1114).as_int()) {
+        task.auto_elapsed_ms = 0;
+        return false;
+    }
+    const auto dwell = uint32_t((std::clamp<int64_t>(eris_value(1129,120,2),0,225)+25)*20);
+#else
     const auto skip = vars_.get_scalar(1123).as_int();
     const auto automatic = vars_.get_scalar(1124).as_int();
     if ((!skip && !automatic) || !eris_dialogue(task)) {
@@ -2652,6 +2712,7 @@ bool Vm::advance_dialogue(Task& task, uint32_t elapsed_ms) {
         return false;
     }
     const auto dwell = uint32_t((std::clamp<int64_t>(eris_value(1139, 120, 2), 0, 225) + 25) * 20);
+#endif
     task.auto_elapsed_ms += std::min(elapsed_ms, dwell - std::min(dwell, task.auto_elapsed_ms));
     if (task.auto_elapsed_ms < dwell) return false;
     if (display_->dialogue_revealed && !display_->dialogue_revealed()) return false;
@@ -5264,6 +5325,21 @@ void Vm::h_info_let(Task& t, const ystb::Cmd& c, size_t pc) {
     bool is_labelinfo = (c.code < yscm_.cmds.size() && yscm_.cmds[c.code].name == "LABELINFO");
     bool is_windowinfo = (c.code < yscm_.cmds.size() && yscm_.cmds[c.code].name == "WINDOWINFO");
     bool is_fileinfo = (c.code < yscm_.cmds.size() && yscm_.cmds[c.code].name == "FILEINFO");
+    // MOVIE has no decoder backend. PLAY must not hold the script in its
+    // polling loop. Preserve other queries, in particular the CODEC probe.
+    EvalCtx movie_ctx;
+    bool movie_play = false;
+    if (c.code < yscm_.cmds.size() && yscm_.cmds[c.code].name == "MOVIEINFO") {
+        const auto& params = yscm_.cmds[c.code].args;
+        for (const auto& a : c.args) {
+            if (a.kind == ystb::ArgKind::Expr && a.id < params.size() &&
+                params[a.id].name == "PLAY" && eval(a.expr, movie_ctx).truthy()) {
+                movie_play = true;
+                std::fprintf(stderr, "[movie] no decoder; PLAY=0 pc=%zu\n", pc);
+                break;
+            }
+        }
+    }
     EvalCtx ctx;
     if (is_labelinfo) {
         for (const auto& a : c.args) {
@@ -5378,11 +5454,16 @@ void Vm::h_info_let(Task& t, const ystb::Cmd& c, size_t pc) {
         LRef lv = eval_lvalue(a.expr);
         if (lv.ok) {
             Value v;
-            if (is_labelinfo) v = Value::Int(label_exists ? 1 : 0);
+            if (movie_play) v = Value::Int(0);
+            else if (is_labelinfo) v = Value::Int(label_exists ? 1 : 0);
             else if (is_windowinfo) v = Value::Int(windowinfo_value(wi_query.empty() ? "EXIST" : wi_query));
             else if (is_fileinfo) {
                 int64_t fsz = 0;
                 bool ok = file_stat(fi_file, fsz);
+#ifdef YNX_MAID_READABLE
+                if (std::getenv("YURIS_CLICK_LOG") && fi_file.find(".sd")!=std::string::npos)
+                    std::cerr << "[pad-file] " << fi_file << " ok=" << ok << "\n";
+#endif
                 if (fi_size) v = Value::Int(ok ? fsz : 0);
                 else if (fi_relation) v = Value::Int(ok ? 1 : 0);
                 else v = Value::Int(ok ? 1 : 0);   // EXIST / 裸 LET

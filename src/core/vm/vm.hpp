@@ -265,7 +265,7 @@ struct SoundLayer {
 };
 
 // ---- 显示钩子（#3 资产线插拔点; 默认空实现, --video 模式注入 gfx/audio 回调） ----
-enum class SceneImage { Stand, Cut, Wipe };
+enum class SceneImage { Stand, Cut, Wipe, Background };
 
 struct DisplayHooks {
     std::function<void(const std::string& text)> on_text;              // WORD/TEXT 显示

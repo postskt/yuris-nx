@@ -155,6 +155,26 @@ public:
     bool pad_ready_ = false;
     bool pad_connected_ = false;
     bool touch_prev_ = false;
+#ifdef YNX_MAID_READABLE
+    unsigned peak_contacts = 0;
+    bool touch_skip = false, pad_skip = false;
+    int shortcut_ticks = 0;
+    int64_t shortcut_x = 0, shortcut_y = 0;
+    void queue_shortcut(const std::string& action) {
+        if (!focus_prepare || !slot_layer_rect) return;
+        focus_prepare();
+        int64_t x,y,w,h;
+        if (!slot_layer_rect("ES.GAMEMAIN.BTN."+action+"=0=",x,y,w,h)) {
+            if (click_log_) input_log("unavailable "+action);
+            return;
+        }
+        // These are VM layer coordinates, before the replay icon's visual offset.
+        shortcut_x = x + (action=="VOICE" ? 23 : 35);
+        shortcut_y = y + (action=="VOICE" ? 17 : 40);
+        shortcut_ticks = 6;
+        if (click_log_) input_log("shortcut "+action+" "+std::to_string(shortcut_x)+","+std::to_string(shortcut_y));
+    }
+#endif
 #endif
     static void input_log(const std::string& s) {
         std::cerr << "[input] " << s << "\n" << std::flush;
@@ -197,11 +217,17 @@ public:
         x0 = var_i(1304, int(g)) + var_i(1288, s) + var_i(1230, s);
         y0 = var_i(1305, int(g)) + var_i(1289, s) + var_i(1231, s);
         w = var_i(1237, s); h = var_i(1238, s);
+#ifdef YNX_MAID_READABLE
+        if (nm.rfind("ES.GAMEMAIN.BTN.VOICE=",0)==0) y0-=52;
+#endif
         if (w > 0 && h > 0) return 1;
         if (!slot_layer_rect) return 0;
         int64_t lx = 0, ly = 0, lw = 0, lh = 0;
         if (!slot_layer_rect(nm, lx, ly, lw, lh) || lw <= 0 || lh <= 0) return 0;
         x0 = lx; y0 = ly; w = lw; h = lh;
+#ifdef YNX_MAID_READABLE
+        if (nm.rfind("ES.GAMEMAIN.BTN.VOICE=",0)==0) y0-=52;
+#endif
         return 1;
     }
     int focus_slot_rect(int s, int64_t& x0, int64_t& y0, int64_t& w, int64_t& h) {
@@ -279,6 +305,17 @@ public:
     }
     bool focus_menu_buttons(const std::string& menu, int dir, uint64_t frame) {
         if (!var_i || !var_s) return false;
+#ifdef YNX_MAID_READABLE
+        if (menu=="ES.QSAVE" || menu=="ES.QLOAD" || menu=="ES.QLOADCONF") {
+            // Original yes/no row. Focus can be initialized before the VM registers slots.
+            const bool yes = dir==4 || dir==2 || (dir!=3 && mx_ < screen_width/2);
+            mx_ = yes ? 805 : 1115;
+            my_ = 578;
+            focus_bounds = {mx_-137,548,274,60};
+            last_pointer_move_ = frame;
+            return true;
+        }
+#endif
         const bool grid = menu == "ES.SAVE" || menu == "ES.LOAD";
         const std::string prefix = menu + ".BTN.";
         int selected = -1;
@@ -341,6 +378,13 @@ public:
         last_focus_slot_ = -1;
         focus_bounds = {};
         pending_click_name_.clear();
+#ifdef YNX_MAID_READABLE
+        if (menu=="ES.QSAVE" || menu=="ES.QLOAD" || menu=="ES.QLOADCONF") {
+            controller_mode_ = true;
+            focus_menu_buttons(menu,4,frame);
+            return;
+        }
+#endif
         if (menu == "ES.TITLE" && controller_mode_) {
             focus_title(4, frame);
         } else if (controller_mode_ && (menu == "ES.SAVE" || menu == "ES.LOAD" ||
@@ -587,13 +631,29 @@ public:
                 input_log(std::string("libnx pad=") + (conn ? "1" : "0"));
             }
         }
-        const u64 down = padGetButtonsDown(&pad_);
+        u64 down = padGetButtonsDown(&pad_);
+#ifdef YNX_MAID_READABLE
+        // Route scripted pad tests through the same bindings as physical input.
+        static constexpr u64 buttons[] = {HidNpadButton_Y, HidNpadButton_X, HidNpadButton_R,
+            HidNpadButton_L, HidNpadButton_ZL, HidNpadButton_ZR, HidNpadButton_Plus, HidNpadButton_Minus};
+        bool test_skip = false;
+        for (const auto& [start, key, duration] : key_at) {
+            if (key >= 1006 && key <= 1013 && frame == start) down |= buttons[key-1006];
+            if (key == 1008 && frame >= start && frame-start < duration) test_skip = true;
+        }
+#endif
         const u64 up = padGetButtonsUp(&pad_);
         auto log_btn = [&](const char* name) {
             input_log(std::string("pad ") + name + " down f=" + std::to_string(frame) +
                       " mouse=" + std::to_string(mx_) + "," + std::to_string(my_));
         };
         if (up & HidNpadButton_A) { adv_down_ = false; key_down.erase(13); }
+#ifdef YNX_MAID_READABLE
+        if ((down & HidNpadButton_B) && (picture_only || suppress_ ||
+            (active_menu && active_menu() == "ES.GAMEMAIN"))) {
+            picture_key = true;
+        } else
+#endif
         if (down & HidNpadButton_B) {
             // fill35: 取消/返回是边沿触发——2 帧右鼠标脉冲 + 可选 Esc 脉冲，不按住。
             r_down_ = true;
@@ -603,6 +663,23 @@ public:
             log_btn("B");
         }
         // B 释放不立即清 r_down_；由 r_pulse_left_ 在 poll 尾部收尾。
+#ifdef YNX_MAID_READABLE
+        const bool story = !suppress_ && !picture_only && !block_frames &&
+                           active_menu && active_menu()=="ES.GAMEMAIN";
+        pad_skip = story && (test_skip || (padGetButtons(&pad_) & HidNpadButton_R));
+        if (suppress_) {
+            if (down & HidNpadButton_ZL) ev_wheel_up = true;
+            if (down & HidNpadButton_ZR) ev_wheel_dn = true;
+        } else if (story && !pad_skip && !shortcut_ticks) {
+            if (down & HidNpadButton_ZL) ev_page_up = true;
+            else if (down & HidNpadButton_Y) queue_shortcut("AUTO");
+            else if (down & HidNpadButton_X) queue_shortcut("VOICE");
+            else if (down & HidNpadButton_L) queue_shortcut("LOAD");
+            else if (down & HidNpadButton_ZR) queue_shortcut("SAVE");
+            else if (down & HidNpadButton_Plus) queue_shortcut("QSAVE");
+            else if (down & HidNpadButton_Minus) queue_shortcut("QLOAD");
+        }
+#else
         if (down & HidNpadButton_X) { key_down.insert(27); ev_esc = true; log_btn("X"); }
         if (up & HidNpadButton_X) key_down.erase(27);
         if (down & HidNpadButton_Y) { ev_page_up = true; log_btn("Y"); }
@@ -623,6 +700,7 @@ public:
         if (up & HidNpadButton_Plus) { adv_down_ = false; key_down.erase(13); }
         if (down & HidNpadButton_Minus) { key_down.insert(27); ev_esc = true; log_btn("Minus"); }
         if (up & HidNpadButton_Minus) key_down.erase(27);
+#endif
         // fill34: 方向键全部移动指针（上/下不再当滚轮轮询，避免 backlog 误开）。
         const u64 held = padGetButtons(&pad_);
         HidAnalogStickState st = padGetStickPos(&pad_, 0);
@@ -642,10 +720,34 @@ public:
         }
         // Resolve the new focus before handling a simultaneous direction and confirm press.
         if (down & HidNpadButton_A) request_pad_click("A", frame);
+#ifndef YNX_MAID_READABLE
         if (down & HidNpadButton_Plus) request_pad_click("Plus", frame);
+#endif
         // 触摸：libnx HID 优先（与 SDL_FINGER 二选一，__SWITCH__ 下忽略 SDL_FINGER）
         HidTouchScreenState ts{};
         size_t tn = hidGetTouchScreenStates(&ts, 1);
+#ifdef YNX_MAID_READABLE
+        // Commit taps on release. A second contact cancels the tap until all lift.
+        if (!tn) { touch_skip = false; return; }
+        const unsigned contacts = ts.count;
+        touch_skip = contacts >= 3 && !suppress_ && !picture_only && active_menu &&
+                     active_menu() == "ES.GAMEMAIN";
+        if (contacts == 1 && peak_contacts < 2) {
+            controller_mode_ = false;
+            focus_bounds = {};
+            last_focus_slot_ = -1;
+            mx_ = std::clamp(int(ts.touches[0].x) * screen_width / 1280, 0, screen_width - 1);
+            my_ = std::clamp(int(ts.touches[0].y) * screen_height / 720, 0, screen_height - 1);
+            last_pointer_move_ = frame;
+        }
+        if (!contacts && peak_contacts == 1) {
+            ev_click_edge = true;
+            auto_phase_ = true;
+            auto_left_ = 3;
+            click_enter_suppress_ = 4;
+        }
+        peak_contacts = contacts ? std::max(peak_contacts, contacts) : 0;
+#else
         bool touching = tn > 0 && ts.count > 0;
         if (touching) {
             controller_mode_ = false;
@@ -665,12 +767,17 @@ public:
             l_down_ = false;
             touch_prev_ = false;
         }
+#endif
     }
 #endif
     // UI 边缘事件（shell 每帧读取后清; backlog 呼出/滚动用）
     bool ev_wheel_up = false, ev_wheel_dn = false;
     bool ev_page_up = false, ev_page_dn = false, ev_esc = false;
     bool ev_click_edge = false;
+    size_t history_end = 0;
+    bool picture_only = false;
+    bool picture_key = false;
+    int block_frames = 0;
     void poll(uint64_t frame, vm::InputState& io) override {
         // fill40/A3: poll 总耗时（帧级仪表用；含 libnx padUpdate 与合成输入处理）
         auto poll_t0 = std::chrono::steady_clock::now();
@@ -963,6 +1070,13 @@ public:
 #endif
         refresh_menu_focus(frame);
         for (const auto& [f, vk, hold] : key_at) {
+            #ifdef YNX_MAID_READABLE
+            if (frame == f && vk == 1005) {
+                if (suppress_ || picture_only || (active_menu && active_menu()=="ES.GAMEMAIN")) picture_key = true;
+                else { r_down_=true; r_pulse_left_=2; key_synth[27]=2; ev_esc=true; }
+                continue;
+            }
+#endif
             if (frame != f || vk < 1000 || vk > 1004) continue;
             if (vk == 1004) request_pad_click("A", frame);
             else dpad_move(vk - 1000, frame, false);
@@ -975,7 +1089,13 @@ public:
             trigger_pad_click(n.c_str(), frame);
         }
         // fill29: 定帧合成右键（按下 2 帧后释放）——打开游戏内菜单/隐藏文本框
-        if (rclick_at && frame == rclick_at) r_down_ = true;
+        if (rclick_at && frame == rclick_at) {
+#ifdef YNX_MAID_READABLE
+            if (picture_only || suppress_ || (active_menu && active_menu() == "ES.GAMEMAIN")) picture_key = true;
+            else
+#endif
+            r_down_ = true;
+        }
         if (rclick_at && frame == rclick_at + 2) r_down_ = false;
         // fill14: 定帧定点点按（验收）——先定位悬停一拍，下一帧按下（fill11 两拍制）
         for (const auto& [f, x, y] : click_at) {
@@ -1109,6 +1229,14 @@ public:
         adv_key(257, r_down_);
         if (r_down_ && r_pulse_left_ > 0) { key_cnt[257] = 1; io.keys[257] = 1; }   // fill37
         io.mouse_x = mx_; io.mouse_y = my_;
+#ifdef YNX_MAID_READABLE
+        // Map the visible replay button back to the script's original hit box.
+        if (mx_ >= 458 && mx_ < 505 && my_ >= 861 && my_ < 948 &&
+            active_menu && active_menu()=="ES.GAMEMAIN") {
+            if (my_ < 896) io.mouse_y += 52;
+            else if (my_ >= 913) io.mouse_y = 900;
+        }
+#endif
         const uint32_t now = SDL_GetTicks();
         // Critical artwork can be decoding while the scene is still hidden.
         // Keep that time out of script animation, without changing input or UI time.
@@ -1208,10 +1336,68 @@ public:
         for (auto it = key_synth.begin(); it != key_synth.end();) {
             if (--it->second == 0) it = key_synth.erase(it); else ++it;
         }
+#ifdef YNX_MAID_READABLE
+        if (picture_key) {
+            if (suppress_) ev_esc = true;
+            else picture_only = !picture_only;
+            picture_key = false;
+            block_frames = 3;
+            input_log("picture=" + std::to_string(picture_only) + " f=" + std::to_string(frame));
+        } else if (picture_only && (auto_phase_ || ev_esc || ev_click_edge)) {
+            picture_only = false;
+            block_frames = 3;
+        }
+        if (!suppress_ && !picture_only && !block_frames && auto_phase_ && my_ > screen_height * 9 / 10 &&
+            active_menu && active_menu() == "ES.GAMEMAIN" && focus_prepare && slot_layer_rect) {
+            focus_prepare();
+            int64_t x=0,y=0,w=0,h=0;
+            if (slot_layer_rect("ES.GAMEMAIN.BTN.LOG=0=",x,y,w,h) &&
+                mx_ >= x+10 && mx_ < x+60 && my_ >= y+18 && my_ < y+58) {
+                ev_page_up = true;
+                auto_phase_ = false;
+                auto_left_ = pad_enter_left_ = 0;
+                key_synth.erase(13);
+            }
+        }
+        if (suppress_ && auto_phase_) ev_click_edge = true;
+        if (picture_only) ev_page_up = ev_wheel_up = false;
+        if (picture_only || suppress_ || block_frames > 0 || ((ev_page_up || ev_wheel_up) && active_menu && active_menu() == "ES.GAMEMAIN")) {
+            io.dialogue_paused = true;
+            io.menu_confirm = false;
+            io.mouse_l = io.mouse_r = io.mouse_u = io.mouse_d = 0;
+            io.key_enter = io.key_space = io.key_ctrl = io.key = 0;
+            io.keys.fill(0);
+            if (block_frames > 0) --block_frames;
+            shortcut_ticks = 0;
+        } else if (shortcut_ticks) {
+            // Hover, press and release without moving the user's controller focus.
+            if (!active_menu || active_menu()!="ES.GAMEMAIN") shortcut_ticks = 0;
+            else {
+                io.mouse_x = shortcut_x; io.mouse_y = shortcut_y;
+                io.menu_confirm = true;
+                io.mouse_l = shortcut_ticks>=3 && shortcut_ticks<=4 ? 1 : -1;
+                --shortcut_ticks;
+            }
+        } else if (touch_skip || pad_skip) {
+            io.keys[17] = io.key_ctrl = 1;
+        }
+#endif
         poll_ns_total_ += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                        std::chrono::steady_clock::now() - poll_t0).count());
     }
-    void suppress(bool on) { suppress_ = on; }   // backlog 打开时拦截 VM 输入
+    void suppress(bool on) {
+#ifdef YNX_MAID_READABLE
+        if (!on && suppress_) {
+            focus_bounds = {};
+            last_focus_slot_ = -1;
+            pending_click_name_.clear();
+            mx_ = screen_width / 2;
+            my_ = screen_height / 2;
+            block_frames = 3;
+        }
+#endif
+        suppress_ = on;
+    }   // backlog 打开时拦截 VM 输入
     uint32_t confirm_time = 0;
     std::string presented_line, presented_screen;
     gfx::SrcRect focus_bounds;
@@ -1632,7 +1818,7 @@ static int run_vm(const Config& cfg, const std::string& root,
                 std::string tok = s.substr(p, q == std::string::npos ? std::string::npos : q - p);
                 unsigned long long f = 0, h = 3; int vk = -1;
                 if (std::sscanf(tok.c_str(), "%llu:%d:%llu", &f, &vk, &h) == 3 &&
-                    ((vk >= 0 && vk < 256) || (vk >= 1000 && vk <= 1004)))
+                    ((vk >= 0 && vk < 256) || (vk >= 1000 && vk <= 1013)))
                     sdl_input->key_at.emplace_back(uint64_t(f), vk, uint32_t(h));
                 if (q == std::string::npos) break;
                 p = q + 1;
@@ -1777,6 +1963,7 @@ static int run_vm(const Config& cfg, const std::string& root,
             // The script can leave the previous stack screen in 1211 after RETURN.
             if (a == "ES.CONFIG") *config_on_stack = true;
             const bool stack_screen = (*config_on_stack && b == "ES.CONFIG") ||
+                                      b == "ES.QSAVE" || b == "ES.QLOAD" || b == "ES.QLOADCONF" ||
                                       b == "ES.TITLE" || b == "ES.SAVE" || b == "ES.LOAD" ||
                                       b == "ES.SAVECONF" || b == "ES.LOADCONF" || b == "ES.LOG" || gallery_screen(b);
             if (stack_screen && !a.empty() && a != b && m != b) b.clear();
@@ -1787,6 +1974,9 @@ static int run_vm(const Config& cfg, const std::string& root,
         sdl_input->active_menu = [&vm, &cfg, gallery_screen, config_on_stack]() -> std::string {
             const auto screen = vm.vars().get_scalar(cfg.shell_var(1047)).as_str();
             const auto overlay = vm.vars().get_scalar(cfg.shell_var(1211)).as_str();
+#ifdef YNX_MAID_READABLE
+            if (screen=="ES.QSAVE" || screen=="ES.QLOAD" || screen=="ES.QLOADCONF") return screen;
+#endif
             if (screen == "ES.TITLE") return screen;
             if (overlay == "ES.LOGJUMPCONF" || screen == "ES.LOGJUMPCONF")
                 return std::string("ES.LOGJUMPCONF");
@@ -1798,6 +1988,7 @@ static int run_vm(const Config& cfg, const std::string& root,
             if (screen.empty() && supported(overlay)) return overlay;
             if (screen == "ES.GAMEMAIN" &&
                 (overlay.empty() || overlay == screen || overlay == "ES.TITLE" ||
+                 overlay=="ES.QSAVE" || overlay=="ES.QLOAD" || overlay=="ES.QLOADCONF" ||
                  supported(overlay) || gallery_screen(overlay) ||
                  (*config_on_stack && overlay == "ES.CONFIG" &&
                   vm.vars().get_scalar(cfg.shell_var(1046)).as_str() != overlay)))
@@ -2086,6 +2277,8 @@ static int run_vm(const Config& cfg, const std::string& root,
             static bool no_queue = forensics::env_flag("YURIS_NO_QUEUE");
             std::string vpath;
             if (resolve_gfx(file, vpath)) {
+                if (renderer && std::getenv("YURIS_CLICK_LOG") && vpath.rfind("cg\\bg\\",0)==0)
+                    std::cerr << "[bg-request] frame=" << vm.frames() << " ready=" << renderer->texture_ready(vpath) << " file=" << vpath << "\n";
                 if (!prepared_scene_images->empty()) {
                     const auto* entry = vfs->find(vpath);
                     if (entry && prepared_scene_images->erase(entry->name)) vpath = entry->name;
@@ -2224,17 +2417,25 @@ static int run_vm(const Config& cfg, const std::string& root,
             if (disabled || no_gfx || (kind == vm::SceneImage::Stand && !renderer->can_prepare_textures()))
                 return true;
             std::string path;
-            if (!resolve_gfx(file, path)) return false;
+            if (kind == vm::SceneImage::Background) {
+                if (!renderer->can_prepare_textures()) return true;
+                path = "cg\\bg\\" + file + ".png";
+                for (char& c : path) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
+                if (renderer->texture_ready(path) || renderer->texture_pending(path)) return false;
+            } else if (!resolve_gfx(file, path)) return false;
             const auto* entry = vfs->find(path);
             if (!entry) return false;
-            if (kind == vm::SceneImage::Cut) {
+            if (kind == vm::SceneImage::Background) {
+                if (entry->name.rfind("cg\\bg\\",0)!=0 || renderer->texture_ready(entry->name) ||
+                    renderer->texture_pending(entry->name)) return false;
+            } else if (kind == vm::SceneImage::Cut) {
                 if (entry->name.rfind("cg\\bg\\", 0) != 0 ||
                     entry->name.find("_cut", 6) == std::string::npos) return false;
             } else if (kind == vm::SceneImage::Wipe) {
                 if (entry->name.rfind("cg\\tr\\", 0) != 0) return false;
             } else if (entry->name.rfind("cg\\stand\\", 0) != 0) return false;
             auto prepare = [&](const ypf::Entry& image) {
-                if (image.size_uncompressed > 2 * 1024 * 1024 ||
+                if (image.size_uncompressed > (kind == vm::SceneImage::Background ? 8 : 2) * 1024 * 1024 ||
                     renderer->texture_ready(image.name) || renderer->texture_pending(image.name)) return;
                 // Ready assets remain in the texture cache even if conditional script paths never use them.
                 if (prepared_scene_images->size() >= 6) {
@@ -2249,7 +2450,7 @@ static int run_vm(const Config& cfg, const std::string& root,
                 renderer->request_texture(image.name, std::move(bytes));
                 prepared_scene_images->insert(image.name);
                 static const bool timings = std::getenv("YURIS_CLICK_LOG") != nullptr;
-                if (timings) std::cerr << (kind == vm::SceneImage::Wipe ? "[wipe-preload] frame=" :
+                if (timings) std::cerr << (kind == vm::SceneImage::Background ? "[bg-preload] frame=" : kind == vm::SceneImage::Wipe ? "[wipe-preload] frame=" :
                                       kind == vm::SceneImage::Cut ? "[cut-preload] frame=" : "[stand-preload] frame=")
                                       << vm.frames()
                                       << " file=" << image.name << '\n';
@@ -2309,6 +2510,10 @@ static int run_vm(const Config& cfg, const std::string& root,
             const bool log_history_voice = click_log_for_history && mode && *mode == "ES.LOG" &&
                                            play == 1 && id.rfind("VO/", 0) == 0;
             auto report_history_voice = [&](const std::string& key) {
+#ifdef YNX_MAID_READABLE
+                if (std::getenv("YURIS_CLICK_LOG") && key.rfind("VO/",0)==0)
+                    std::cerr << "[replay-check] f=" << vm.frames() << " key=" << key << "\n";
+#endif
                 if (log_history_voice)
                     std::cerr << "[history-voice] f=" << vm.frames() << " playing="
                               << audio_mgr->playing(key) << " key=" << key << '\n';
@@ -2376,7 +2581,7 @@ static int run_vm(const Config& cfg, const std::string& root,
                     << " key=" << key << "\n";
             } else audio_mgr->stop(key, fade);
         };
-        dh.on_frame = [tr, &renderer, &no_gfx, &vm, &cfg, sdl_input, &backlog_open_, rescan_bt,
+        dh.on_frame = [&vfs, tr, &renderer, &no_gfx, &vm, &cfg, sdl_input, &backlog_open_, rescan_bt,
                        &audio_mgr, &rescan_count, &names, title_seen = false,
                        previous_screen = std::string{}](uint64_t f) mutable {
             auto of_t0 = std::chrono::steady_clock::now();
@@ -2504,7 +2709,9 @@ static int run_vm(const Config& cfg, const std::string& root,
                 const auto screen = vm.vars().get_scalar(cfg.shell_var(1047)).as_str();
                 title_seen = title_seen || screen == "ES.TITLE";
                 const bool history_ui = screen == "ES.LOG" || screen == "ES.LOGJUMPCONF";
-                renderer->set_gameplay_ui_visible(title_seen && !history_ui);
+                const bool picture = sdl_input && sdl_input->picture_only && screen == "ES.GAMEMAIN";
+                if (sdl_input && screen != "ES.GAMEMAIN") sdl_input->picture_only = false;
+                renderer->set_gameplay_ui_visible(title_seen && !history_ui && !picture && !backlog_open_);
                 if (history_ui) {
                     const auto& layers = vm.cg_layers();
                     for (auto it = layers.lower_bound("LOG.VO"); it != layers.end() &&
@@ -2539,7 +2746,7 @@ static int run_vm(const Config& cfg, const std::string& root,
                         }
                     forced_tip_ids.clear();
                 }
-                hide_text_ui = modal_ui || !title_seen;
+                hide_text_ui = modal_ui || !title_seen || picture;
                 if (dialogue_ui) {
                     vm.debug_set_var(cfg.shell_var(1040), -1, vm::Value::Int(1));
                     // fill40/A6: 层 id 列表缓存（层集合变化或每 30 帧重扫），
@@ -2623,34 +2830,65 @@ static int run_vm(const Config& cfg, const std::string& root,
                     // fill34: 只在游戏内开 backlog；标题/LOAD/CONFIG 上的滚轮要留给
                     // 引擎菜单选择（否则 dpad/ZL 一按就把标题盖成 backlog）。
                     std::string bmode = sdl_input->mode_get ? sdl_input->mode_get() : std::string();
-                    bool backlog_ok = bmode.find("ES.GAMEMAIN") != std::string::npos;
+                    bool backlog_ok = bmode.find("ES.GAMEMAIN") != std::string::npos && !modal_ui && !picture;
                     if (backlog_ok && (sdl_input->ev_wheel_up || sdl_input->ev_page_up)) {
+#ifdef YNX_MAID_READABLE
+                        {
+                            const std::string path = "cgsys\\backlog\\back_backlog.png";
+                            std::vector<uint8_t> data;
+                            if (!renderer->texture_ready(path) && !renderer->texture_pending(path) && vfs->read_plain(path,data))
+                                renderer->request_texture(path,std::move(data));
+                        }
+#endif
                         backlog_open_ = true;
+                        sdl_input->history_end = vm.backlog().size();
                         renderer->set_backlog(vm.backlog());
                         renderer->set_backlog_open(true);
                         sdl_input->suppress(true);   // 拦截 VM 输入（背后文本不推进）
                         std::cerr << "[ui] backlog open (" << vm.backlog().size() << " lines)\n";
                     }
                 } else {
-                    if (sdl_input->ev_click_edge || sdl_input->ev_wheel_dn ||
+                    const auto& log = vm.backlog();
+                    auto& end = sdl_input->history_end;
+                    if ((sdl_input->ev_wheel_up || sdl_input->ev_page_up) && end > 1) {
+                        --end;
+                        renderer->set_backlog(std::vector<std::string>(log.begin(), log.begin() + std::min(log.size(), end)));
+                    } else if (sdl_input->ev_wheel_dn && end < log.size()) {
+                        ++end;
+                        renderer->set_backlog(std::vector<std::string>(log.begin(), log.begin() + end));
+                    } else if (sdl_input->ev_click_edge || sdl_input->ev_wheel_dn ||
                         sdl_input->ev_page_dn || sdl_input->ev_esc) {
                         backlog_open_ = false;
                         renderer->set_backlog_open(false);
                         sdl_input->suppress(false);
+
                         std::cerr << "[ui] backlog close\n";
                     }
                 }
                 sdl_input->ev_wheel_up = sdl_input->ev_wheel_dn = false;
                 sdl_input->ev_page_up = sdl_input->ev_page_dn = false;
                 sdl_input->ev_click_edge = false;
+                sdl_input->ev_esc = false;
                 // 文本框: 说话人=@127(_CHR, CP932→UTF-8), 正文=vm.current_text()
-                std::string spk = vm.vars().get_scalar(127).as_str();
+                std::string spk = vm.vars().get_scalar(cfg.shell_var(127)).as_str();
                 std::string spk_u8 = cp932_to_utf8((const uint8_t*)spk.data(), spk.size());
-                renderer->set_text(spk_u8, vm.current_text(), vm.text_speed());   // fill14 文字速度
+#ifdef YNX_MAID_READABLE
+                std::string body = vm.current_text();
+                if (body.rfind("【", 0) == 0) {
+                    auto end = body.find("】");
+                    if (end != std::string::npos && end > 3 && end <= 30 && end + 3 < body.size()) {
+                        spk_u8 = body.substr(3, end - 3);
+                        body.erase(0, end + 3);
+                    }
+                }
+                renderer->set_text(spk_u8, body, vm.text_speed());
+#else
+                renderer->set_text(spk_u8, vm.current_text(), vm.text_speed());
+#endif   // fill14 文字速度
                 // fill42: 模态界面（存档/读档/设置/CGMODE/标题）上不画文字覆盖层。
                 // 只抑制绘制、不动文本状态：返回游戏后同一行文本仍是"已显示完"，
                 // 打字机不会重放（set_text 的 reset 只在文本变化时触发）。
-                if (hide_text_ui) renderer->set_text_visible(false);
+                if (hide_text_ui || backlog_open_) renderer->set_text_visible(false);
                 // fill23/T48: 文本行→帧号锚点（调试；文本变化时打印）
                 if (text_log) {
                     static std::string last_txt;
@@ -3108,7 +3346,7 @@ static int run_vm(const Config& cfg, const std::string& root,
                     }
                 }
                 const auto& focus = sdl_input->focus_bounds;
-                renderer->set_controller_focus(backlog_open_ || screen == "ES.TITLE" ? gfx::SrcRect{} : focus);
+                renderer->set_controller_focus(picture || backlog_open_ || screen == "ES.TITLE" ? gfx::SrcRect{} : focus);
                 if (!screen.empty() && screen != previous_screen) {
                     auto reveal = gfx::EntryReveal::None;
                     if (title_seen && screen == "ES.GAMEMAIN")

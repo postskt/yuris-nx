@@ -323,6 +323,19 @@ void SdlBackend::draw(const std::string& tex_key, double x, double y,
     } else {
         SDL_QueryTexture(tex, nullptr, nullptr, &dst.w, &dst.h);
     }
+#ifdef YNX_MAID_READABLE
+    // Keep the speaker strip aligned with the raised message panel.
+    if (tex_key.find("main\\button\\btn_voice_") != std::string::npos ||
+        tex_key.find("tip_namewindow") != std::string::npos) {
+        y -= 52;
+        dst.y -= 52;
+    }
+    if (tex_key.find("tip_meswindow_back") != std::string::npos && scale_y == 10000 && dst.h > 0) {
+        y -= 52;
+        dst.y -= 52;
+        scale_y += (520000 + dst.h / 2) / dst.h;
+    }
+#endif
     // 坐标钳制: VM 侧垃圾值可能达 ±2^31（sdl2-compat/SDL3 对极端 dst 无防护）
     if (dst.w > 16384) dst.w = 16384;
     if (dst.h > 16384) dst.h = 16384;
@@ -1165,7 +1178,19 @@ int Renderer::present() {
         if (cut_staged_) cut_previous_layers_ = previous_layers_;
     }
     const bool cut_in_progress = cut_staged_ && frames_ - cut_stage_frame_ < 12;
-    const bool hold_art = cut_in_progress && cut && cut->alpha <= 0;
+    bool hold_art = cut_in_progress && cut && cut->alpha <= 0;
+#ifdef YNX_MAID_READABLE
+    // Keep the last complete art while an incoming visible BG is decoding.
+    // Never hold on a failed request, an intentional white plate or a menu.
+    if (!menu && !opening && !cut && !previous_layers_.empty() && !pending_texture_keys_.empty()) {
+        for (auto* l : vis) {
+            if (l->alpha <= 0 || l->file.rfind("cg\\bg\\bg",0)!=0 ||
+                !texture_pending(l->file) || l->file.find("white")!=std::string::npos) continue;
+            hold_art = true;
+            break;
+        }
+    }
+#endif
     const bool hide_dialogue = cut_in_progress && text_sequence_ == cut_text_sequence_;
     backend_->begin_frame();
     record_scene_ = !menu && !hold_art;
@@ -1699,6 +1724,79 @@ void Renderer::draw_text_box() {
     };
     // backlog 覆盖层（滚轮/键盘呼出）: 半透明黑 + 最近 20 行（fill39: 行纹理缓存）
     if (backlog_open_) {
+#ifdef YNX_MAID_READABLE
+        if (width_ == 1920 && height_ == 1080) {
+            const std::string bg = "cgsys\\backlog\\back_backlog.png";
+            if (texture_ready(bg)) backend_->draw(bg,0,0,255,0,{},10000,10000);
+            else scene_rect(ren,{0,0,1920,1080},0xffbaddff);
+            auto& slot = layer_fonts_[-32];
+            if (!slot && font_data_size_)
+                if (auto* rw = SDL_RWFromConstMem(font_data_,int(font_data_size_)))
+                    slot = TTF_OpenFontRW(rw,1,32);
+            auto* font = static_cast<TTF_Font*>(slot ? slot : font_);
+            const size_t start = backlog_.size()>7 ? backlog_.size()-7 : 0;
+            std::string key = "maid:";
+            for (size_t k=start;k<backlog_.size();++k) key += backlog_[k] + '\x1f';
+            if (key != backlog_tex_key_) {
+                for (auto& lt : backlog_texs_) SDL_DestroyTexture((SDL_Texture*)lt.tex);
+                backlog_texs_.clear();
+                auto label = [&](const std::string& str,SDL_Color color) {
+                    LineTex lt{};
+                    if (!str.empty()) {
+                        if (auto* sf=TTF_RenderUTF8_Blended(font,str.c_str(),color)) {
+                            lt.tex=SDL_CreateTextureFromSurface(ren,sf);
+                            lt.w=sf->w; lt.h=sf->h;
+                            SDL_FreeSurface(sf);
+                        }
+                    }
+                    backlog_texs_.push_back(lt);
+                };
+                for (size_t k=start;k<backlog_.size();++k) {
+                    std::string body=backlog_[k], name;
+                    auto end=body.find("\u3011");
+                    if (body.rfind("\u3010",0)==0 && end!=std::string::npos && end>=3) {
+                        name=body.substr(3,end-3);
+                        body.erase(0,end+3);
+                    }
+                    label(name,{166,51,98,255});
+                    auto lines=wrap_text_px(font,body,1130,nullptr);
+                    std::string rest;
+                    for(size_t j=1;j<lines.size();++j) rest+=lines[j];
+                    label(lines.empty() ? body : lines[0],{65,45,63,255});
+                    label(rest,{65,45,63,255});
+                }
+                label("ZL  \u4e0a\u7ffb      ZR  \u4e0b\u7ffb      B  \u8fd4\u56de",{101,53,82,255});
+                label("# " + std::to_string(backlog_.size()),{125,58,91,255});
+                backlog_tex_key_=key;
+            }
+            auto draw = [&](size_t i,int x,int cy,int width,bool center=false){
+                auto& lt=backlog_texs_[i];
+                if (!lt.tex) return;
+                int w=std::min(width,int(lt.w));
+                copy_text((SDL_Texture*)lt.tex,{x+(center?(width-w)/2:0),cy-int(lt.h)/2,w,int(lt.h)});
+            };
+            size_t i=0;
+            for(size_t k=start;k<backlog_.size();++k,i+=3){
+                int y=112+int(k-start)*124;
+                // Original idle row is fully transparent. Use a rounded wash for contrast.
+                const uint32_t fill = k+1==backlog_.size() ? 0xfffcf8ef : 0xfff9fbb8;
+                scene_rect(ren,{246,y+12,1428,86},fill);
+                constexpr int inset[] = {9,6,5,4,3,2,2,1,1,0,0,0};
+                for (int d=0;d<12;++d) {
+                    const int dx=inset[d];
+                    scene_rect(ren,{246+dx,y+d,1428-2*dx,1},fill);
+                    scene_rect(ren,{246+dx,y+109-d,1428-2*dx,1},fill);
+                }
+                scene_rect(ren,{462,y+22,2,66},0xd783ab99);
+                draw(i,264,y+55,180,true);
+                draw(i+1,496,y+(backlog_texs_[i+2].tex?33:55),1144);
+                draw(i+2,496,y+77,1144);
+            }
+            draw(i,460,1015,1000,true);
+            draw(i+1,1530,1015,144,true);
+            return;
+        }
+#endif
         scene_rect(ren, {0, 0, width_, height_}, 200);
         size_t start = backlog_.size() > 20 ? backlog_.size() - 20 : 0;
         std::string bkey = std::to_string(width_) + ":";
@@ -1722,7 +1820,13 @@ void Renderer::draw_text_box() {
             backlog_tex_key_ = bkey;
         }
         int y = 40;
-        for (auto& lt : backlog_texs_) {
+        size_t first = backlog_texs_.size();
+        int space = height_ - 80;
+        while (first && space >= backlog_texs_[first-1].h + 6) {
+            space -= backlog_texs_[--first].h + 6;
+        }
+        for (size_t i = first; i < backlog_texs_.size(); ++i) {
+            auto& lt = backlog_texs_[i];
             if (y >= height_ - 40) break;
             SDL_Rect dst { 60, y, lt.w, lt.h };
             copy_text((SDL_Texture*)lt.tex, dst);
@@ -1740,11 +1844,17 @@ void Renderer::draw_text_box() {
     const Layer* mtx = nullptr;
     const Layer* nw = nullptr;
     const Layer* ntx = nullptr;
+#ifdef YNX_MAID_READABLE
+    bool voice_visible = false;
+#endif
     for (const auto& kv : layers_) {
         const Layer& l = kv.second;
         if (!l.visible || !l.bt_alive || l.file.empty()) continue;
         std::string f = l.file;
         for (auto& c : f) if (c == '/') c = '\\';
+        #ifdef YNX_MAID_READABLE
+        if (l.alpha > 0 && f.find("btn_voice_na") == std::string::npos && f.find("btn_voice_") != std::string::npos) voice_visible = true;
+#endif
         if (f.find("tip_meswindow_txspace") != std::string::npos) mtx = &l;
         else if (f.find("tip_meswindow") != std::string::npos &&
                  f.find("_back") == std::string::npos) mw = &l;
@@ -1753,6 +1863,11 @@ void Renderer::draw_text_box() {
                  f.find("_back") == std::string::npos) nw = &l;
     }
     const bool game_win = (mw != nullptr || mtx != nullptr);
+#ifdef YNX_MAID_READABLE
+    // A hidden native message layer means the script intentionally hid the
+    // dialogue (e.g. quick-save prompt). Never substitute a generic overlay.
+    if (!game_win) return;
+#endif
     int box_y = height_ - 170;
     int bx = 40, by = box_y, bw = width_ - 80, bh = 150;
     int nx = 76, ny = box_y - 46;
@@ -1775,6 +1890,15 @@ void Renderer::draw_text_box() {
         line_h = 30;
         if (ntx)      { nx = int(ntx->x) + 10; ny = int(ntx->y); }
         else if (nw)  { nx = int(nw->x) + 12; ny = int(nw->y) + 6; }
+#ifdef YNX_MAID_READABLE
+        if (width_ == 1920 && height_ == 1080) {
+            bx = 371;
+            bw = 1790 - bx;
+            by = (!cur_speaker_.empty() || voice_visible) ? 900 : 875;
+            bh = 1074 - by;
+            line_h = 52;
+        }
+#endif
     }
     if (!text_visible_ || cur_text_.empty()) {
         text_ns_ += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1783,12 +1907,17 @@ void Renderer::draw_text_box() {
     }
     // 名字框（@127=_CHR; 空=无名字）
     if (!cur_speaker_.empty()) {
+#ifndef YNX_MAID_READABLE
         if (!game_win) {
             scene_rect(ren, {60, box_y - 52, 260, 46}, 0x141828DC);
         }
+#endif
         if (cur_speaker_ != name_tex_key_) {
             if (name_tex_) { SDL_DestroyTexture((SDL_Texture*)name_tex_); name_tex_ = nullptr; }
             SDL_Color gold { 240, 220, 170, 255 };
+#ifdef YNX_MAID_READABLE
+            gold = game_text_color();
+#endif
             SDL_Surface* sf = TTF_RenderUTF8_Blended((TTF_Font*)font_, cur_speaker_.c_str(), gold);
             if (sf) {
                 name_tex_ = SDL_CreateTextureFromSurface(ren, sf);
@@ -1803,19 +1932,24 @@ void Renderer::draw_text_box() {
         if (name_tex_) {
             int dy = ntx ? (44 - name_tex_h_) / 2 : 0;   // fill40: 名字也垂直居中
             if (dy < 0) dy = 0;
+#ifdef YNX_MAID_READABLE
+            if (game_win && width_ == 1920) { nx = 510; ny = 854; }
+#endif
             SDL_Rect dst { nx, ny + dy, name_tex_w_, name_tex_h_ };
             copy_text((SDL_Texture*)name_tex_, dst);
         }
     }
     // 正文框（仅 fallback 时画）
+#ifndef YNX_MAID_READABLE
     if (!game_win) {
         const SrcRect box { bx, by, bw, bh };
         scene_rect(ren, box, 0x080A12D7);
         scene_rect(ren, box, 0x788CBEFF, true);
     }
+#endif
     // Lay out the full page for vertical centering. Rasterize and cache each
     // line when it becomes visible, and clip the last line for the typewriter.
-    const int wrap_width = game_win ? bw : 0;
+    const int wrap_width = game_win ? bw + (by == 900 ? 4096 : 0) : 0;
     const int line_dx = game_win ? 0 : 24;
     const bool new_layout = wrap_width != line_wrap_width_ || cur_text_ != line_tex_key_;
     using Clock = std::chrono::steady_clock;
@@ -1824,6 +1958,19 @@ void Renderer::draw_text_box() {
     WrapMeasurements measurements;
     size_t raster_lines = 0;
     auto* font = static_cast<TTF_Font*>(font_);
+#ifdef YNX_MAID_READABLE
+    if (game_win && width_ == 1920 && height_ == 1080) {
+        auto& slot = layer_fonts_[-42];
+        if (!slot && font_data_size_) {
+            if (auto* rw = SDL_RWFromConstMem(font_data_, int(font_data_size_)))
+                slot = TTF_OpenFontRW(rw, 1, 42);
+        }
+        if (slot) {
+            font = static_cast<TTF_Font*>(slot);
+            if (new_layout) TTF_SetFontSize(font, 42);
+        }
+    }
+#endif
     if (new_layout) {
         const auto start = log_text ? Clock::now() : Clock::time_point{};
         for (const auto& line : dialogue_lines_)
@@ -1831,6 +1978,19 @@ void Renderer::draw_text_box() {
         dialogue_lines_.clear();
         auto lines = game_win ? wrap_text_px(font, cur_text_, bw, log_text ? &measurements : nullptr)
                               : wrap_text(cur_text_, 40);
+#ifdef YNX_MAID_READABLE
+        if (font != font_) {
+            // Only a third row reaches the page indicator at x=1508.
+            if (lines.size() >= 3 || (by == 900 && lines.size() >= 2)) {
+                bw = 1492 - bx;
+                lines = wrap_text_px(font, cur_text_, bw, nullptr);
+            }
+            for (int px = 40; int(lines.size()) * (TTF_FontHeight(font) + 2) > bh && px >= 16; px -= 2) {
+                if (TTF_SetFontSize(font, px) != 0) break;
+                lines = wrap_text_px(font, cur_text_, bw, nullptr);
+            }
+        }
+#endif
         dialogue_lines_.reserve(lines.size());
         for (auto& text : lines) {
             DialogueLine line;
@@ -1844,13 +2004,33 @@ void Renderer::draw_text_box() {
     }
     // 垂直排布：原版文本块在 80px 内居中（单行距顶≈31px），不再贴顶。
     int lh = line_h;
+#ifdef YNX_MAID_READABLE
+    if (font != font_ && !dialogue_lines_.empty())
+        lh = std::min(lh, bh / int(dialogue_lines_.size()));
+#endif
     int y = by + 14;
     if (game_win) {
         if (lh <= 0) lh = 30;
         int total = int(dialogue_lines_.size()) * lh;
         y = by + (bh - total) / 2;
+#ifdef YNX_MAID_READABLE
+        // Center silent text as a block, independent of the reveal count.
+        if (font != font_) {
+            const int panel_center = (854 + 1074) / 2;
+            y = voice_visible ? by : std::max(by, panel_center - total / 2);
+        }
+#endif
         if (y < by) y = by;
     }
+#ifdef YNX_MAID_READABLE
+    if (game_win && width_ == 1920 && height_ == 1080) {
+        // Keep the original wrap budget. Slide long lines left of the preferred
+        // anchor and reserve the gauge on the right. Use full raster width,
+        // independent of the number of characters currently revealed.
+        bx = 221;
+        bw = 1419;
+    }
+#endif
     SDL_Rect area { bx, by, bw, bh };
     if (game_win) SDL_RenderSetClipRect(ren, &area);
     size_t left = revealed_;
@@ -1876,6 +2056,13 @@ void Renderer::draw_text_box() {
             }
         }
         if (!lt.tex) continue;
+#ifdef YNX_MAID_READABLE
+        if (game_win && width_ == 1920 && height_ == 1080) {
+            bx = dialogue_lines_.size() == 1
+                ? std::clamp(1640 - int(lt.w), 221, 522) : 221;
+            bw = 1640 - bx;
+        }
+#endif
         if (left >= line.chars) {
             SDL_Rect dst { bx + line_dx, y, lt.w, lt.h };
             copy_text((SDL_Texture*)lt.tex, dst, game_win ? &area : nullptr);
